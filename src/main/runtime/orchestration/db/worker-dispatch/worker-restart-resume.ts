@@ -8,6 +8,7 @@ import {
 } from '../dispatch-context/worker-follow-up-lineage'
 import { readWorkerPresence, type WorkerPresence } from '../worker-presence/worker-presence-store'
 import type { OrchestrationDb } from '../orchestration-db'
+import { recordWorkerReboundHandle } from './worker-rebound-handles'
 
 /** Marks a Dispatch whose worker was resumed after a restart; a second loss is not resumed again. */
 export const WORKER_RESTART_RESUMED_STAGE = 'restart_resumed'
@@ -262,6 +263,15 @@ export function rebindRestartedWorkerTerminal(
       db.db.exec('ROLLBACK')
       return false
     }
+    // The handles its brief and earlier terminals named speak only for this exact binding.
+    recordWorkerReboundHandle(db, {
+      dispatch_id: params.dispatchId,
+      priorHandle: dispatch.assignee_handle,
+      terminal_handle: params.handle,
+      pane_key: params.paneKey,
+      process_incarnation: params.processIncarnation,
+      consumer_generation: dispatch.consumer_generation + 1
+    })
     // Mail the lost terminal never acknowledged is delivered again to the resumed one.
     db.fenceUnacknowledgedMailboxDeliveries(`dispatch:${params.dispatchId}`)
     db.db.exec('COMMIT')
