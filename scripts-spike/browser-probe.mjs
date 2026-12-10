@@ -14,7 +14,14 @@ const { DatabaseSync } = require('node:sqlite')
 
 const browserPath = process.argv[2]
 const label = process.argv[3] ?? 'browser'
-const COOKIE = { name: 'spike_sess', value: 'logged-in-42', domain: 'example.org', url: 'https://example.org/' }
+// Persistent (has an expiry) so the browser writes it to the on-disk Cookies DB, not just memory.
+const COOKIE = {
+  name: 'spike_sess',
+  value: 'logged-in-42',
+  domain: 'example.org',
+  url: 'https://example.org/',
+  expires: Math.floor(Date.now() / 1000) + 365 * 24 * 3600
+}
 
 function launch(userDataDir, port, extraArgs = []) {
   const args = [
@@ -60,13 +67,15 @@ async function main() {
   const b1 = launch(profile1, 9400)
   const c1 = await connect(profile1, 9400)
   await c1.Network.enable()
-  await c1.Network.setCookie(COOKIE)
-  await c1.Page.navigate({ url: 'https://example.org/' }).catch(() => {})
-  await sleep(1500)
-  await c1.close()
-  // A clean shutdown flushes the cookie store to disk.
-  b1.kill()
-  await sleep(1500)
+  const setResult = await c1.Network.setCookie(COOKIE)
+  console.log(`[${label}] Network.setCookie success=${setResult?.success}`)
+  await sleep(1000)
+  // A clean CDP Browser.close flushes the cookie store to disk; kill is the fallback.
+  try { await c1.Browser.close() } catch { b1.kill() }
+  await c1.close().catch(() => {})
+  await sleep(2500)
+  if (!b1.killed) b1.kill()
+  await sleep(500)
 
   // 2) Inspect the on-disk encryption version (v10 legacy vs v20 app-bound).
   const cookiesDb = existsSync(join(profile1, 'Default', 'Network', 'Cookies'))
