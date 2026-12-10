@@ -1,0 +1,81 @@
+name: zz spike windows import (throwaway)
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  dpapi:
+    name: DPAPI native vs PowerShell CLM
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Build windows-security addon standalone
+        shell: pwsh
+        run: |
+          cd native/windows-security
+          npm install --no-save node-addon-api@8.9.2
+          npx --yes node-gyp@11.2.0 rebuild
+          if (-not (Test-Path build/Release/orca_windows_security.node)) { throw 'addon not built' }
+      - name: Native DPAPI round-trip + show PowerShell CLM failure
+        shell: pwsh
+        run: |
+          node scripts-spike/dpapi-probe.mjs "$(Resolve-Path native/windows-security/build/Release/orca_windows_security.node)"
+
+  browser:
+    name: Real-browser v20 copied-profile read + locked DB
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: edge
+            path: 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+            install: ''
+          - label: chrome
+            path: 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+            install: 'choco install googlechrome -y --no-progress --ignore-checksums'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Install browser (if needed)
+        if: matrix.install != ''
+        shell: pwsh
+        run: ${{ matrix.install }}
+      - name: Prepare CDP client
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force scratch-spike | Out-Null
+          cd scratch-spike
+          npm init -y | Out-Null
+          npm install --no-save chrome-remote-interface@0.33.3
+          Copy-Item ../scripts-spike/browser-probe.mjs ./browser-probe.mjs
+      - name: Run browser probe
+        shell: pwsh
+        run: |
+          cd scratch-spike
+          node --experimental-sqlite browser-probe.mjs "${{ matrix.path }}" "${{ matrix.label }}"
+      - name: Windows Defender detections during the run
+        if: always()
+        shell: pwsh
+        run: |
+          Write-Host '--- Get-MpThreatDetection ---'
+          try { Get-MpThreatDetection | Select-Object -Last 20 | Format-List | Out-String | Write-Host } catch { Write-Host "none / $_" }
+          Write-Host '--- Defender Operational log (last 15m) ---'
+          try {
+            Get-WinEvent -FilterHashtable @{ LogName='Microsoft-Windows-Windows Defender/Operational'; StartTime=(Get-Date).AddMinutes(-15) } -ErrorAction Stop |
+              Select-Object TimeCreated, Id, LevelDisplayName, Message | Format-List | Out-String | Write-Host
+          } catch { Write-Host "no Defender events / $_" }
